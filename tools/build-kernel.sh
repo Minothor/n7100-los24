@@ -19,7 +19,7 @@ if ! git log --format=%s | grep -qx "ARM: dts: n710x: quiet boot, no charger mod
     git -c user.name=build -c user.email=build@localhost am "$R"/kernel/patches/0*.patch
 fi
 
-M="make ARCH=arm LLVM=1 -j$(nproc) KBUILD_BUILD_USER=n7100 KBUILD_BUILD_HOST=build"
+M="make ARCH=arm LLVM=1 -j${N7100_BUILD_JOBS:-$(nproc)} KBUILD_BUILD_USER=n7100 KBUILD_BUILD_HOST=build"
 cp "$R/kernel/base.config" .config
 ARCH=arm ./scripts/kconfig/merge_config.sh -m .config "$R/kernel/android-base.fragment" \
     "$R/kernel/n7100-android.fragment" "$R/kernel/n7100-slim.fragment" > /dev/null
