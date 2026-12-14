@@ -94,6 +94,17 @@ tools/build-android.sh <lineage tree> out
 the adb key in `device/samsung/n7100/adb_keys` (not in the repository) and stays awake;
 `tools/twrp-flash.sh` writes the images over adb from TWRP.
 
+### GitHub Actions
+
+Run **Build LineageOS ROM** from the Actions tab and select the fork branch in the **Run workflow**
+branch selector. The workflow uploads the installable flash ZIP, its SHA-256 file, and the exported
+images as a 14-day artifact.
+It automatically downloads the latest published n7100 ROM from the upstream project, verifies its
+SHA-256, and extracts the proprietary blobs and firmware needed for the build; no repository
+secrets or manual downloads are required. The blobs are vendor-proprietary, so ensure you have the
+right to use them. The workflow uses a standard GitHub-hosted Ubuntu runner, whose disk and memory
+may be insufficient for a full Android build; resource-limit failures require a larger runner.
+
 ## Layout
 
 - `kernel/` — `base.config` (postmarketOS' linux-postmarketos-exynos4), the Android and device

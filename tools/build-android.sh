@@ -63,7 +63,7 @@ set +u
 source build/envsetup.sh > /dev/null
 source vendor/lineage/vars/aosp_target_release
 lunch "lineage_n7100-${aosp_target_release}-userdebug"
-m bootimage recoveryimage systemimage vendorimage
+m -j"${N7100_BUILD_JOBS:-$(nproc)}" bootimage recoveryimage systemimage vendorimage
 set -u
 
 mkdir -p "$O"

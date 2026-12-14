@@ -1,0 +1,166 @@
+name: Build LineageOS ROM
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 360
+    steps:
+      - name: Check out selected branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+
+      - name: Set artifact name
+        id: artifact
+        run: |
+          branch="$(printf '%s' "$GITHUB_REF_NAME" | sed 's/[^A-Za-z0-9._-]/-/g')"
+          echo "name=lineage-n7100-$branch-$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            bc bison brotli build-essential ca-certificates ccache curl e2fsprogs file flex \
+            g++-multilib gcc-multilib git git-lfs gnupg gperf gzip imagemagick \
+            libc6-dev-i386 lib32ncurses5-dev lib32readline-dev lib32z1-dev libelf-dev \
+            liblz4-tool libncurses5 libncurses5-dev libsdl1.2-dev libssl-dev libstdc++6 \
+            libxml2 libxml2-utils lzop make patch perl pkg-config pngcrush python3 rsync \
+            schedtool squashfs-tools tar unzip wget xsltproc zip zlib1g-dev zstd
+          git lfs install --system
+          mkdir -p "$HOME/bin"
+          wget --https-only --tries=3 --timeout=30 \
+            https://storage.googleapis.com/git-repo-downloads/repo \
+            --output-document="$HOME/bin/repo"
+          chmod a+x "$HOME/bin/repo"
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Install Rust target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: armv7-unknown-linux-musleabihf
+
+      - name: Download proprietary build inputs
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/n7100-inputs"
+          curl --proto '=https' --tlsv1.2 --fail --location --retry 3 \
+            https://api.github.com/repos/schlosserleo/n7100-los24/releases?per_page=10 \
+            --output "$RUNNER_TEMP/n7100-inputs/releases.json"
+          python3 - "$RUNNER_TEMP/n7100-inputs/releases.json" \
+            "$RUNNER_TEMP/n7100-inputs/rom-urls" <<'PY'
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as release_file:
+              releases = json.load(release_file)
+
+          for release in releases:
+              assets = {asset["name"]: asset["browser_download_url"]
+                        for asset in release.get("assets", [])}
+              rom = next((name for name in assets
+                          if name.endswith("-UNOFFICIAL-n7100.zip")), None)
+              if rom and f"{rom}.sha256" in assets:
+                  with open(sys.argv[2], "w", encoding="utf-8") as urls:
+                      urls.write(assets[rom] + "\n")
+                      urls.write(assets[f"{rom}.sha256"] + "\n")
+                  break
+          else:
+              raise SystemExit("No published n7100 ROM and SHA-256 asset found")
+          PY
+          mapfile -t ROM_URLS < "$RUNNER_TEMP/n7100-inputs/rom-urls"
+          curl --proto '=https' --tlsv1.2 --fail --location --retry 3 \
+            "${ROM_URLS[0]}" --output "$RUNNER_TEMP/n7100-inputs/upstream-rom.zip"
+          curl --proto '=https' --tlsv1.2 --fail --location --retry 3 \
+            "${ROM_URLS[1]}" --output "$RUNNER_TEMP/n7100-inputs/upstream-rom.zip.sha256"
+          expected_sha256="$(awk '{print $1}' \
+            "$RUNNER_TEMP/n7100-inputs/upstream-rom.zip.sha256")"
+          [[ "$expected_sha256" =~ ^[[:xdigit:]]{64}$ ]]
+          printf '%s  %s\n' "$expected_sha256" \
+            "$RUNNER_TEMP/n7100-inputs/upstream-rom.zip" | sha256sum --check
+          unzip -p "$RUNNER_TEMP/n7100-inputs/upstream-rom.zip" vendor.img.gz \
+            > "$RUNNER_TEMP/n7100-inputs/vendor.img.gz"
+          gzip --decompress --stdout "$RUNNER_TEMP/n7100-inputs/vendor.img.gz" \
+            > "$RUNNER_TEMP/n7100-inputs/vendor.img"
+          device="$GITHUB_WORKSPACE/device/samsung/n7100"
+          mkdir -p "$device/proprietary/bin" "$device/proprietary/etc" \
+            "$device/proprietary/lib/hw" "$device/proprietary/lib" \
+            "$device/prebuilt/firmware/brcm"
+          extract_vendor_file() {
+            debugfs -R "dump /$1 $device/$2" \
+              "$RUNNER_TEMP/n7100-inputs/vendor.img" >/dev/null 2>&1
+          }
+          extract_vendor_file bin/cbd proprietary/bin/cbd
+          extract_vendor_file bin/gpsd proprietary/bin/gpsd
+          extract_vendor_file etc/gps.cer proprietary/etc/gps.cer
+          extract_vendor_file etc/gps.xml proprietary/etc/gps.xml
+          extract_vendor_file lib/hw/gps.default.so proprietary/lib/hw/gps.default.so
+          for library in libexpat.so libsec-ril.so libsecnativefeature.so libsqlite.so libstlport.so; do
+            extract_vendor_file "lib/$library" "proprietary/lib/$library"
+          done
+          extract_vendor_file firmware/brcm/BCM4334B0.hcd prebuilt/firmware/brcm/BCM4334B0.hcd
+          extract_vendor_file firmware/brcm/brcmfmac4334-sdio.bin \
+            prebuilt/firmware/brcm/brcmfmac4334-sdio.bin
+          extract_vendor_file firmware/brcm/brcmfmac4334-sdio.samsung,n7100.txt \
+            prebuilt/firmware/brcm/brcmfmac4334-sdio.samsung,n7100.txt
+          extract_vendor_file firmware/exynos4_fimc_is_fw.bin \
+            prebuilt/firmware/exynos4_fimc_is_fw.bin
+          extract_vendor_file firmware/exynos4_s5k6a3_setfile.bin \
+            prebuilt/firmware/exynos4_s5k6a3_setfile.bin
+          extract_vendor_file firmware/s5p-mfc.fw prebuilt/firmware/s5p-mfc.fw
+          (cd "$device" && sha1sum --quiet -c proprietary/blobs.sha1)
+          rm -- "$RUNNER_TEMP/n7100-inputs/releases.json" \
+            "$RUNNER_TEMP/n7100-inputs/rom-urls" \
+            "$RUNNER_TEMP/n7100-inputs/upstream-rom.zip" \
+            "$RUNNER_TEMP/n7100-inputs/upstream-rom.zip.sha256" \
+            "$RUNNER_TEMP/n7100-inputs/vendor.img.gz" \
+            "$RUNNER_TEMP/n7100-inputs/vendor.img"
+
+      - name: Sync LineageOS sources
+        run: |
+          mkdir -p "$RUNNER_TEMP/lineage"
+          cd "$RUNNER_TEMP/lineage"
+          repo init -u https://github.com/LineageOS/android.git \
+            -b lineage-24.0 --git-lfs --depth=1
+          repo sync -c --depth=1 --no-clone-bundle --no-tags -j2
+
+      - name: Select LineageOS Clang
+        run: |
+          clang_bin="$(find "$RUNNER_TEMP/lineage/prebuilts/clang/host/linux-x86" \
+            -mindepth 1 -maxdepth 1 -type d -name 'clang-*' -print | sort -V | tail -n 1)/bin"
+          test -x "$clang_bin/clang"
+          echo "$clang_bin" >> "$GITHUB_PATH"
+
+      - name: Build kernel
+        env:
+          N7100_BUILD_JOBS: "2"
+        run: |
+          git clone --depth 1 --branch v7.3.1 \
+            https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git \
+            "$RUNNER_TEMP/linux"
+          tools/build-kernel.sh "$RUNNER_TEMP/linux"
+
+      - name: Build and package ROM
+        env:
+          N7100_BUILD_JOBS: "2"
+        run: |
+          tools/build-android.sh "$RUNNER_TEMP/lineage" "$GITHUB_WORKSPACE/out"
+
+      - name: Upload ROM artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.artifact.outputs.name }}
+          path: out/
+          if-no-files-found: error
+          retention-days: 14
