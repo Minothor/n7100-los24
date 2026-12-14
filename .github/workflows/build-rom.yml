@@ -133,7 +133,7 @@ jobs:
           cd "$RUNNER_TEMP/lineage"
           repo init -u https://github.com/LineageOS/android.git \
             -b lineage-24.0 --git-lfs --depth=1
-          repo sync -c --depth=1 --no-clone-bundle --no-tags -j2
+          repo sync -c --no-clone-bundle --no-tags -j2
 
       - name: Select LineageOS Clang
         run: |
